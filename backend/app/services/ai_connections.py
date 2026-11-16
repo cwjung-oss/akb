@@ -68,6 +68,7 @@ from mcp_types import CLIENT_INFO_META_KEY
 from app.db.postgres import get_pool
 from app.repositories.notifications_repo import enqueue_notification_event
 from app.services._backfill import BackfillRunner
+from app.services.mcp_client_names import NAME_MAX, normalize_client_name
 
 logger = logging.getLogger("akb.ai_connections")
 
@@ -96,7 +97,6 @@ MAX_THROTTLE = 50_000
 
 SHUTDOWN_BUDGET_SECS = 6.0
 
-NAME_MAX = 128
 VERSION_MAX = 64
 USER_AGENT_MAX = 256
 CLIENT_KEY_MAX = 255
@@ -247,7 +247,9 @@ def client_info_from_body(body: dict[str, Any] | None) -> tuple[str | None, str 
         info = meta.get(CLIENT_INFO_META_KEY) if isinstance(meta, dict) else None
     if not isinstance(info, dict):
         return None, None
-    name = _clip(info.get("name"), NAME_MAX)
+    # The same normalisation the administrator call reports use: aliases
+    # collapse, and the proxy's own fallback name reports no app at all.
+    name = normalize_client_name(info.get("name"))
     if name is None:
         return None, None
     return name, _clip(info.get("version"), VERSION_MAX)
@@ -261,8 +263,11 @@ def user_agent_product(user_agent: str | None) -> tuple[str | None, str | None]:
     if not user_agent:
         return None, None
     product = user_agent.split()[0] if user_agent.split() else ""
-    name, _, version = product.partition("/")
-    return _clip(name, NAME_MAX), _clip(version, VERSION_MAX)
+    raw_name, _, version = product.partition("/")
+    name = normalize_client_name(_clip(raw_name, NAME_MAX))
+    if name is None:
+        return None, None
+    return name, _clip(version, VERSION_MAX)
 
 
 def connection_key(user: Any) -> tuple[_Key, str | None] | None:

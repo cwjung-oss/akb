@@ -106,7 +106,7 @@ def test_modern_envelope_client_info_is_read_from_meta():
         "method": "tools/list",
         "params": {"_meta": {"io.modelcontextprotocol/clientInfo": {"name": "codex", "version": "0.46"}}},
     }
-    assert ai_connections.client_info_from_body(body) == ("codex", "0.46")
+    assert ai_connections.client_info_from_body(body) == ("Codex", "0.46")
 
 
 @pytest.mark.parametrize(
@@ -126,14 +126,18 @@ def test_requests_without_client_info_report_nothing(body):
     assert ai_connections.client_info_from_body(body) == (None, None)
 
 
-def test_self_reported_names_are_cleaned_and_bounded():
-    body = _initialize(name="evil\x00‮-client\n" + "x" * 500, version="1\t" + "9" * 200)
-    name, version = ai_connections.client_info_from_body(body)
-    assert name is not None and version is not None
-    assert "\x00" not in name and "‮" not in name and "\n" not in name
-    assert name.startswith("evil-client")
-    assert len(name) == ai_connections.NAME_MAX
-    assert len(version) == ai_connections.VERSION_MAX
+def test_self_reported_names_follow_the_shared_normalisation():
+    # The same rules the administrator call reports apply: a name that is not
+    # a short printable string reports no app, rather than a cleaned-up guess.
+    for bad in ("evil\x00-client", "\u202eclient", "x" * 129, "   "):
+        assert ai_connections.client_info_from_body(_initialize(name=bad)) == (None, None)
+    assert ai_connections.client_info_from_body(_initialize(name="x" * 128))[0] == "x" * 128
+    # Aliases collapse and the proxy's own fallback name reports no app.
+    assert ai_connections.client_info_from_body(_initialize(name="codex-mcp-client")) == ("Codex", "2.1.0")
+    assert ai_connections.client_info_from_body(_initialize(name="akb-mcp-client")) == (None, None)
+    # Versions are still cleaned and bounded.
+    _, version = ai_connections.client_info_from_body(_initialize(version="1\t" + "9" * 200))
+    assert version is not None and "\t" not in version and len(version) == ai_connections.VERSION_MAX
 
 
 def test_a_huge_self_reported_value_costs_a_bounded_scan(monkeypatch):
@@ -149,9 +153,13 @@ def test_a_huge_self_reported_value_costs_a_bounded_scan(monkeypatch):
 
     monkeypatch.setattr(ai_connections.unicodedata, "category", counting)
     huge = "x" * 4_000_000
-    name, version = ai_connections.client_info_from_body(_initialize(name=huge, version=huge))
-    assert (len(name), len(version)) == (ai_connections.NAME_MAX, ai_connections.VERSION_MAX)
-    assert calls <= ai_connections._SCAN_FACTOR * (ai_connections.NAME_MAX + ai_connections.VERSION_MAX)
+    # An oversized name is rejected by length alone; the version is truncated
+    # before it is scanned.
+    assert ai_connections.client_info_from_body(_initialize(name=huge)) == (None, None)
+    assert calls == 0
+    name, version = ai_connections.client_info_from_body(_initialize(name="app", version=huge))
+    assert (name, len(version)) == ("app", ai_connections.VERSION_MAX)
+    assert calls <= ai_connections._SCAN_FACTOR * ai_connections.VERSION_MAX
 
     calls = 0
     ai_connections.observe(_pat_user(), body=None, user_agent="ua/1 " + huge)
@@ -164,7 +172,8 @@ def test_a_huge_self_reported_value_costs_a_bounded_scan(monkeypatch):
     ("user_agent", "expected"),
     [
         ("claude-code/2.0.14 (external, cli)", ("claude-code", "2.0.14")),
-        ("codex_cli_rs/0.46.0 (Mac OS 15.6; arm64)", ("codex_cli_rs", "0.46.0")),
+        ("codex_cli_rs/0.46.0 (Mac OS 15.6; arm64)", ("Codex", "0.46.0")),
+        ("akb-mcp/2.0.1", (None, None)),
         ("node", ("node", None)),
         ("", (None, None)),
         (None, (None, None)),
@@ -173,6 +182,19 @@ def test_a_huge_self_reported_value_costs_a_bounded_scan(monkeypatch):
 )
 def test_user_agent_product_is_the_display_fallback(user_agent, expected):
     assert ai_connections.user_agent_product(user_agent) == expected
+
+
+def test_settings_and_the_call_reports_name_an_app_the_same_way():
+    """Connected apps and the administrator call reports share one normaliser."""
+    from types import SimpleNamespace
+
+    from app.mcp_monitoring import collector
+
+    actor = uuid.uuid4()
+    for reported in ("codex", "codex-mcp-client", "codex_cli_rs", "opencode", "Claude Code", "akb-mcp-client", "akb-mcp"):
+        meta = {"gen_ai.conversation.id": "chat-1", "io.modelcontextprotocol/clientInfo": {"name": reported}}
+        _, agent = collector._conversation(SimpleNamespace(meta=meta, session=SimpleNamespace(client_params=None)), actor)
+        assert ai_connections.client_info_from_body(_initialize(name=reported))[0] == agent
 
 
 # ── which principals are connections ───────────────────────────

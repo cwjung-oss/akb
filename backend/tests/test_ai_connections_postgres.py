@@ -184,7 +184,7 @@ async def test_listing_is_per_account_and_falls_back_to_the_user_agent():
         oauth, pat = listed
         assert (oauth["client_name"], oauth["client_version"]) == ("claude-code", "2.1.0")
         assert oauth["token_id"] is None and oauth["token_prefix"] is None and oauth["token_name"] is None
-        assert (pat["client_name"], pat["client_version"]) == ("codex_cli_rs", "0.46.0")
+        assert (pat["client_name"], pat["client_version"]) == ("Codex", "0.46.0")
         assert (pat["token_id"], pat["token_prefix"], pat["token_name"]) == (str(token), "akb_test", "work laptop")
         assert pat["first_seen_at"] == T0.isoformat()
         assert all("user_agent" not in c and "client_key" not in c for c in listed)

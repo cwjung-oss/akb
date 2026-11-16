@@ -23,6 +23,7 @@ from app.db.postgres import get_pool
 from app.mcp_monitoring.usage import CallMeasurements, current_usage
 from app.services._backfill import BackfillRunner
 from app.services.auth_service import AuthenticatedUser
+from app.services.mcp_client_names import normalize_client_name
 
 logger = logging.getLogger(__name__)
 CAPACITY = 10_000
@@ -71,14 +72,8 @@ def _conversation(ctx: ServerRequestContext, actor: UUID) -> tuple[UUID | None, 
     else:
         params = ctx.session.client_params
         name = params.client_info.name if params and params.client_info else None
-    if not isinstance(name, str) or not 0 < len(name) <= 128 or not name.isprintable() or not name.strip():
-        name = None
-    if name in ("akb-mcp-client", "akb-mcp"):
-        name = None  # A proxy fallback identifies no originating agent.
-    if name in ("codex", "codex-mcp-client", "codex_cli_rs"):
-        name = "Codex"
-    if name == "opencode":
-        name = "OpenCode"
+    # Shared with Settings › Connected apps, so both name an app the same way.
+    name = normalize_client_name(name)
 
     codex = meta.get("x-codex-turn-metadata")
     shared = meta.get("com.dnotitia.akb/turn")
