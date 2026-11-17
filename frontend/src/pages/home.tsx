@@ -8,15 +8,17 @@ import { Alert } from "@/components/ui/alert";
 import { LoadingState } from "@/components/ui/loading-state";
 import { RelativeTime } from "@/components/ui/relative-time";
 import { HomeConnectionInvitation } from "@/components/home-connection-invitation";
+import { HomeFirstRunDialog } from "@/components/home-first-run-dialog";
 import { HomeWorkspaceSummary } from "@/components/home-workspace-summary";
 import { VaultCreateDialog } from "@/components/vault-create-dialog";
 import { HomeRecentUpdates } from "@/components/home-recent-updates";
 import type { VaultRow } from "@/components/vault-list";
 import { useVaultFavorites } from "@/hooks/use-vault-favorites";
 import { useAccessVerification, useCurrentUser } from "@/contexts/current-user-context";
-import { listPATs, getAuthConfig } from "@/lib/api";
+import { listPATs, getAuthConfig, type AuthConfig } from "@/lib/api";
 import { useHomeVaultDirectory, useHomeVaultMetrics, type VaultMetrics } from "@/hooks/use-home-inventory";
 import { readRecentDocumentViews, type RecentDocumentView } from "@/lib/recent-document-views";
+import { firstRunGuideSeen, rememberConnectionInvitationSeen, rememberFirstRunGuideSeen } from "@/lib/home-guide-seen";
 
 const PREVIEW_LIMIT = 4;
 const focus = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background";
@@ -39,6 +41,10 @@ function HomeWorkspace({ userId, accessChecking, accessRevision }: { userId: str
   const [connection, setConnection] = useState<"loading" | "unused" | "used" | "unknown">("loading");
   const [oauthEnabled, setOauthEnabled] = useState(false);
   const [setupAvailable, setSetupAvailable] = useState(false);
+  const [authConfig, setAuthConfig] = useState<AuthConfig | null>(null);
+  const [firstRunOpen, setFirstRunOpen] = useState(false);
+  const [firstRunStarted, setFirstRunStarted] = useState(false);
+  const firstRunOffered = useRef(false);
   const [createOpen, setCreateOpen] = useState(false);
   const createTrigger = useRef<HTMLButtonElement | null>(null);
 
@@ -60,6 +66,7 @@ function HomeWorkspace({ userId, accessChecking, accessRevision }: { userId: str
       if (!cancelled) {
         setOauthEnabled(config.available && config.mcp_oauth.enabled);
         setSetupAvailable(config.available);
+        setAuthConfig(config);
       }
     }).catch(() => { /* Optional: token connection remains available. */ });
     return () => { cancelled = true; };
@@ -107,6 +114,26 @@ function HomeWorkspace({ userId, accessChecking, accessRevision }: { userId: str
   const noVaults = !loading && !error && vaults.length === 0;
   const verifyingDirectory = accessChecking || loading;
 
+  // A new account with no vaults gets the AI connection guide once, as a dialog
+  // over Home. Home's own layout and actions stay as they are underneath.
+  useEffect(() => {
+    if (firstRunOffered.current || !authConfig?.available || verifyingDirectory || error || !noVaults) return;
+    firstRunOffered.current = true;
+    if (!firstRunGuideSeen(userId)) setFirstRunOpen(true);
+  }, [authConfig, verifyingDirectory, error, noVaults, userId]);
+
+  function closeFirstRun(open: boolean) {
+    setFirstRunOpen(open);
+    if (!open) rememberFirstRunGuideSeen(userId);
+  }
+
+  function startFirstRun() {
+    if (firstRunStarted) return;
+    setFirstRunStarted(true);
+    // The person already connected from the guide; do not invite them again.
+    rememberConnectionInvitationSeen(userId);
+  }
+
   return <><h1 className="sr-only">Home</h1>
     <HomeWorkspaceSummary userId={userId} accessKey={`${accessRevision}:${summaryRevision}`} accessChecking={accessChecking} vaultCount={!verifyingDirectory && !error ? vaults.length : undefined} directoryLoading={verifyingDirectory} />
     <div className="w-full space-y-7 pb-[calc(5rem+env(safe-area-inset-bottom))] lg:space-y-8">
@@ -143,9 +170,11 @@ function HomeWorkspace({ userId, accessChecking, accessRevision }: { userId: str
       <section className="min-w-0" aria-label="Watched document updates"><HomeRecentUpdates scope="watching" /></section>
     </div>
 
-    <HomeConnectionInvitation userId={userId} eligible={connection === "unused" && setupAvailable && !verifyingDirectory && !error && vaults.length > 0} oauthEnabled={oauthEnabled} onTokenCreated={() => setConnection("used")} />
+    <HomeConnectionInvitation userId={userId} eligible={connection === "unused" && setupAvailable && !firstRunStarted && !verifyingDirectory && !error && vaults.length > 0} oauthEnabled={oauthEnabled} onTokenCreated={() => setConnection("used")} />
     <VaultCreateDialog open={createOpen} onOpenChange={setCreateOpen} returnFocusRef={createTrigger}
       onCreated={name => navigate(`/vault/${encodeURIComponent(name)}`)} onOpenExisting={name => navigate(`/vault/${encodeURIComponent(name)}`)} />
+    {authConfig && <HomeFirstRunDialog open={firstRunOpen} onOpenChange={closeFirstRun} authConfig={authConfig} vaults={vaults}
+      onRefreshVaults={() => { void directory.refetch(); }} onStarted={startFirstRun} />}
   </div></>;
 }
 

@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter, Outlet, Route, Routes } from "react-router-dom";
@@ -285,6 +285,66 @@ describe("Home working set", () => {
     renderPage();
     expect(await screen.findByRole("button", { name: "Connect an AI tool" })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Use AKB with your AI tools" })).not.toBeInTheDocument();
+  });
+
+  it("opens the AI app guide once, as a dialog over an unchanged Home, for a new account", async () => {
+    getAuthConfigMock.mockResolvedValue({
+      available: true, schema_version: 2, auth_mode: "sso",
+      local_auth: { enabled: false }, keycloak: { enabled: true, browser_session_ready: true },
+      providers: [{ provider_type: "oidc", alias: "workforce", display_name: "Company SSO", login_url: "/api/v1/auth/sso/workforce/login" }],
+      mcp_oauth: { enabled: true },
+    });
+    listVaultsMock.mockResolvedValue({ vaults: [] });
+    listPATsMock.mockResolvedValue({ tokens: [] });
+    const view = renderPage();
+
+    const dialog = await screen.findByRole("dialog", { name: "Use AKB from your AI app" });
+    expect(within(dialog).getByRole("link", { name: "Open in Claude Code" })).toBeInTheDocument();
+    // Home underneath keeps its own first-run panel, orange action and launcher.
+    expect(screen.getByRole("button", { name: "Create a vault", hidden: true })).toHaveClass("bg-accent-strong");
+    // The launcher stays mounted; it only steps aside while a dialog is open.
+    expect(screen.getByTestId("home-connection-invitation")).toHaveAttribute("aria-hidden", "true");
+
+    await userEvent.click(within(dialog).getByRole("button", { name: "Skip for now" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(screen.getByRole("button", { name: "Connect an AI tool" })).toBeInTheDocument();
+
+    view.unmount();
+    renderPage();
+    expect(await screen.findByRole("button", { name: "Create a vault" })).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("does not open the AI app guide when the account already has vaults", async () => {
+    getAuthConfigMock.mockResolvedValue({
+      available: true, schema_version: 2, auth_mode: "sso",
+      local_auth: { enabled: false }, keycloak: { enabled: true, browser_session_ready: true },
+      providers: [], mcp_oauth: { enabled: true },
+    });
+    renderPage();
+    expect(await screen.findByRole("heading", { name: "Your vaults" })).toBeInTheDocument();
+    await waitFor(() => expect(getAuthConfigMock).toHaveBeenCalled());
+    expect(screen.queryByRole("dialog", { name: "Use AKB from your AI app" })).not.toBeInTheDocument();
+  });
+
+  it("keeps the dialog open in this visit to show the first vault once it appears", async () => {
+    getAuthConfigMock.mockResolvedValue({
+      available: true, schema_version: 2, auth_mode: "sso",
+      local_auth: { enabled: false }, keycloak: { enabled: true, browser_session_ready: true },
+      providers: [], mcp_oauth: { enabled: true },
+    });
+    listVaultsMock.mockResolvedValue({ vaults: [] });
+    listPATsMock.mockResolvedValue({ tokens: [] });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("link", { name: "Open the vault request" }));
+    listVaultsMock.mockResolvedValue({ vaults: [{ id: "v-new", name: "home-user-notes", role: "owner", status: "active" }] });
+    fireEvent(window, new Event("focus"));
+
+    const dialog = await screen.findByRole("dialog", { name: "Your first vault is ready" });
+    expect(within(dialog).getByRole("link", { name: "Open home-user-notes" })).toHaveAttribute("href", "/vault/home-user-notes");
+    // Having connected from the guide, the separate invitation never expands for this account.
+    expect(localStorage.getItem("akb.homeConnectionInvitationSeen:user-home")).toBe("1");
   });
 
   it("opens the existing vault creation dialog from the first-run action", async () => {
